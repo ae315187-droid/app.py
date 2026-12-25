@@ -4,6 +4,7 @@
 # ============================================================
 
 import hashlib
+import re
 from datetime import date
 
 import gspread
@@ -251,6 +252,10 @@ answers, ans_ws = load_table(
 reflections, ref_ws = load_table(
     "reflections", ["id", "date", "student_id", "ayah", "body"]
 )
+voice_notes, voice_ws = load_table(
+    "voice_notes",
+    ["id", "date", "title", "kind", "link", "student_id", "group"],
+)
 
 # ============================================================
 # 5) تنظيف البيانات وتحويل الأرقام
@@ -271,8 +276,10 @@ homework = homework.copy()
 answers = answers.copy()
 reflections = reflections.copy()
 quiz = quiz.copy()
+voice_notes = voice_notes.copy()
 
-for df in [recitations, attendance, evals, messages, homework, answers, reflections]:
+for df in [recitations, attendance, evals, messages, homework,
+           answers, reflections, voice_notes]:
     df["student_id"] = pd.to_numeric(df["student_id"], errors="coerce").fillna(0).astype(int)
 for column in ["memorization", "review", "behavior"]:
     evals[column] = pd.to_numeric(evals[column], errors="coerce").fillna(0)
@@ -289,7 +296,7 @@ quote = MOTIVATION[today.timetuple().tm_yday % len(MOTIVATION)]
 week_ayah, week_task = WEEK_AYAH[today.isocalendar()[1] % len(WEEK_AYAH)]
 
 # ============================================================
-# 6) واجهة المنصة العلوية والقائمة الجانبية
+# 6) واجهة المنصة العلوية والقائمة الجانبية والتاريخ بالميلادي
 # ============================================================
 
 st.markdown(
@@ -305,12 +312,12 @@ st.markdown(
 st.sidebar.title("📖 أهل القرآن 🌳")
 mode = st.sidebar.radio("أنت مين؟", ["👨‍🎓 أنا طالب", "👨‍🏫 أنا المعلم"])
 st.sidebar.info(
-    f"النهارده {DAY_NAMES[today.weekday()]}"
-    + (f": {today_group}" if today_group else ": مفيش حلقة النهارده")
+    f"📅 {DAY_NAMES[today.weekday()]} {today.day}/{today.month}/{today.year}"
+    + (f"\n{today_group}" if today_group else "\nمفيش حلقة النهارده")
 )
 
 # ============================================================
-# 7) أقسام مشتركة: السبورة والتلاوات ولوحة التكريم
+# 7) أقسام مشتركة: السبورة والتلاوات والتسجيلات والتكريم
 # ============================================================
 
 def show_board(group=None):
@@ -331,6 +338,25 @@ def show_recitations():
     reciter = st.selectbox("اختار القارئ", list(RECITERS))
     surah = st.selectbox("اختار السورة", SURAHS, key="listen_surah")
     st.audio(f"{RECITERS[reciter]}{SURAHS.index(surah) + 1:03d}.mp3")
+
+def direct_audio_link(url):
+    """تحويل لينك Google Drive للينك تشغيل مباشر."""
+    match = re.search(r"/d/([\w-]+)", str(url))
+    if match:
+        return f"https://drive.google.com/uc?export=download&id={match.group(1)}"
+    return str(url)
+
+def show_voice_notes(student_id, group):
+    st.subheader("🎙️ تسجيلات المعلم ليك")
+    mine = voice_notes[
+        (voice_notes["student_id"] == student_id)
+        | (voice_notes["group"].isin(["الكل", group]))
+    ]
+    if mine.empty:
+        st.info("لسه مفيش تسجيلات من المعلم 🎙️")
+    for _, note in mine.iloc[::-1].head(20).iterrows():
+        st.markdown(f"**{note['kind']}: {note['title']}** ({note['date']})")
+        st.audio(direct_audio_link(note["link"]))
 
 def leaderboard():
     medals = ["🥇", "🥈", "🥉"]
@@ -463,6 +489,7 @@ if mode == "👨‍🎓 أنا طالب":
                 st.info(f"**المراجعة:** {review}")
 
             show_recitations()
+            show_voice_notes(student_id, row["halaqa"])
 
             st.subheader("🌿 آية الأسبوع وتدبرها")
             st.markdown(
@@ -506,11 +533,11 @@ if mode == "👨‍🎓 أنا طالب":
                     refresh()
 
             if not my_eval.empty:
-                st.subheader("📈 تقييمي")
+                st.subheader("🏅 درجاتي في الحفظ والمراجعة")
                 c1, c2, c3 = st.columns(3)
-                c1.metric("الحفظ", f"{my_eval['memorization'].mean():.0f} / 100")
-                c2.metric("المراجعة", f"{my_eval['review'].mean():.0f} / 100")
-                c3.metric("السلوك", f"{my_eval['behavior'].mean():.0f} / 100")
+                c1.metric("درجة الحفظ", f"{my_eval['memorization'].mean():.0f} / 100")
+                c2.metric("درجة المراجعة", f"{my_eval['review'].mean():.0f} / 100")
+                c3.metric("درجة السلوك", f"{my_eval['behavior'].mean():.0f} / 100")
                 st.line_chart(
                     my_eval.set_index("date")[["memorization", "review", "behavior"]]
                 )
@@ -589,7 +616,8 @@ else:
             "القائمة",
             ["🔔 طلبات الانضمام", "📊 لوحة المتابعة", "🎥 الحلقة الأونلاين",
              "✅ حضور النهارده", "🎙️ تسجيل تسميع", "📚 واجب حفظ ومراجعة",
-             "📝 تقييم طالب", "🧠 أسئلة ومسابقات", "📌 السبورة", "💬 الرسايل",
+             "📝 تقييم طالب", "🏅 درجات الطلاب", "🎙️ تسجيلات صوتية",
+             "🧠 أسئلة ومسابقات", "📌 السبورة", "💬 الرسايل",
              "🌿 تدبر الطلاب", "👨‍🎓 إدارة الطلاب", "📜 السجل الشامل"],
         )
         options = {
@@ -706,9 +734,9 @@ else:
                 st.warning("ضيف طلاب الأول")
             else:
                 label = st.selectbox("الطالب", list(options))
-                memorization = st.slider("تقييم الحفظ", 0, 100, 90)
-                review = st.slider("تقييم المراجعة", 0, 100, 90)
-                behavior = st.slider("التقييم التربوي والسلوك", 0, 100, 95)
+                memorization = st.slider("درجة الحفظ", 0, 100, 90)
+                review = st.slider("درجة المراجعة", 0, 100, 90)
+                behavior = st.slider("درجة السلوك", 0, 100, 95)
                 notes = st.text_input("ملاحظة للطالب")
                 if st.button("حفظ التقييم", type="primary"):
                     eval_ws.append_row(
@@ -717,6 +745,71 @@ else:
                     )
                     st.success("اتحفظ ✅")
                     refresh()
+
+        elif menu == "🏅 درجات الطلاب":
+            st.title("🏅 درجات الحفظ والمراجعة")
+            if evals.empty:
+                st.info("لسه مفيش درجات، سجل تقييم لطالب الأول")
+            else:
+                names = {int(r["id"]): r["name"] for _, r in approved.iterrows()}
+                groups = {int(r["id"]): r["halaqa"] for _, r in approved.iterrows()}
+                summary = (
+                    evals.groupby("student_id")[["memorization", "review", "behavior"]]
+                    .mean()
+                    .round(0)
+                    .reset_index()
+                )
+                summary["الطالب"] = summary["student_id"].map(names)
+                summary["المجموعة"] = summary["student_id"].map(groups)
+                summary = summary.dropna(subset=["الطالب"]).rename(
+                    columns={
+                        "memorization": "درجة الحفظ",
+                        "review": "درجة المراجعة",
+                        "behavior": "درجة السلوك",
+                    }
+                )
+                st.dataframe(
+                    summary[["الطالب", "المجموعة", "درجة الحفظ",
+                             "درجة المراجعة", "درجة السلوك"]],
+                    use_container_width=True,
+                )
+                st.subheader("آخر التقييمات")
+                latest = evals.copy()
+                latest["الطالب"] = latest["student_id"].map(names)
+                st.dataframe(
+                    latest[["date", "الطالب", "memorization",
+                            "review", "behavior", "notes"]].tail(20),
+                    use_container_width=True,
+                )
+
+        elif menu == "🎙️ تسجيلات صوتية":
+            st.title("🎙️ إرسال تسجيل صوتي للطلاب")
+            st.write(
+                "سجل بصوتك على الموبايل، ارفعه على Google Drive، "
+                "واعمل مشاركة: أي شخص لديه الرابط، والصق اللينك هنا."
+            )
+            with st.form("voice_form"):
+                title = st.text_input("عنوان التسجيل، مثال: سورة الملك من 1 إلى 15")
+                kind = st.selectbox(
+                    "نوع التسجيل",
+                    ["📖 قراءة الجديد", "✏️ تصحيح أخطاء", "🔁 مراجعة", "🌿 موعظة قصيرة"],
+                )
+                target = st.selectbox("ابعت لمين؟", ["الكل"] + GROUPS + list(options))
+                link = st.text_input("لينك التسجيل من Google Drive")
+                if st.form_submit_button("إرسال التسجيل", type="primary"):
+                    if not title.strip() or "http" not in link:
+                        st.error("اكتب العنوان والصق لينك التسجيل")
+                    else:
+                        target_id = options[target] if target in options else 0
+                        target_group = "" if target in options else target
+                        voice_ws.append_row(
+                            [next_id(voice_notes), str(today), title.strip(), kind,
+                             link.strip(), target_id, target_group]
+                        )
+                        st.success("وصل للطالب في صفحته ✅")
+                        refresh()
+            st.subheader("التسجيلات المرسلة")
+            st.dataframe(voice_notes, use_container_width=True)
 
         elif menu == "🧠 أسئلة ومسابقات":
             st.title("🧠 تنزيل سؤال مسابقة")
@@ -791,8 +884,9 @@ else:
 
         elif menu == "👨‍🎓 إدارة الطلاب":
             st.title("👨‍🎓 إدارة الطلاب")
-            add_tab, update_tab, role_tab = st.tabs(
-                ["➕ إضافة طالب", "🔄 تحديث الحفظ", "🌟 ترقية مساعد"]
+            add_tab, edit_tab, update_tab, role_tab = st.tabs(
+                ["➕ إضافة طالب", "✏️ تعديل ونقل وحذف",
+                 "🔄 تحديث الحفظ", "🌟 ترقية مساعد"]
             )
 
             with add_tab:
@@ -812,6 +906,71 @@ else:
                              hash_pw(student_password), "approved", "student"]
                         )
                         st.success("اتسجل ✅")
+                        refresh()
+
+            with edit_tab:
+                if students.empty:
+                    st.info("لسه مفيش طلاب")
+                else:
+                    choices = {
+                        f"{r['name']} ({r['halaqa']})": (i + 2, r)
+                        for i, (_, r) in enumerate(students.iterrows())
+                    }
+                    chosen = st.selectbox("اختار الطالب", list(choices), key="edit_pick")
+                    sheet_row, old = choices[chosen]
+
+                    with st.form("edit_student"):
+                        new_name = st.text_input("الاسم", value=str(old["name"]))
+                        new_age = st.number_input("العمر", 4, 90, int(old["age"]))
+                        new_group = st.selectbox(
+                            "المجموعة (للنقل اختار المجموعة التانية)",
+                            GROUPS,
+                            index=GROUPS.index(old["halaqa"])
+                            if old["halaqa"] in GROUPS else 0,
+                        )
+                        new_juz = st.slider(
+                            "الأجزاء المحفوظة", 0, 30, int(old["memorized_juz"])
+                        )
+                        statuses = ["approved", "pending", "rejected"]
+                        new_status = st.selectbox(
+                            "الحالة",
+                            statuses,
+                            index=statuses.index(old["status"])
+                            if old["status"] in statuses else 0,
+                        )
+                        new_role = st.selectbox(
+                            "الدور",
+                            ["student", "assistant"],
+                            index=1 if old["role"] == "assistant" else 0,
+                        )
+                        new_password = st.text_input(
+                            "كلمة سر جديدة (سيبها فاضية لو مش هتغيرها)",
+                            type="password",
+                        )
+                        if st.form_submit_button("💾 حفظ التعديل", type="primary"):
+                            password_value = (
+                                hash_pw(new_password) if len(new_password) >= 4
+                                else old["password"]
+                            )
+                            students_ws.update(
+                                f"A{sheet_row}:H{sheet_row}",
+                                [[int(old["id"]), new_name.strip(), int(new_age),
+                                  new_group, int(new_juz), password_value,
+                                  new_status, new_role]],
+                            )
+                            st.success("اتعدل ✅")
+                            refresh()
+
+                    st.divider()
+                    st.warning(
+                        f"حذف {old['name']} نهائي ومش هيعرف يدخل المنصة تاني"
+                    )
+                    confirm = st.checkbox(
+                        "أنا متأكد إني عايز أحذفه", key="delete_confirm"
+                    )
+                    if st.button("🗑️ حذف الطالب نهائيا", disabled=not confirm):
+                        students_ws.delete_rows(sheet_row)
+                        st.success("اتحذف ✅")
                         refresh()
 
             with update_tab:
@@ -871,3 +1030,5 @@ else:
             st.dataframe(homework, use_container_width=True)
             st.subheader("التدبر")
             st.dataframe(reflections, use_container_width=True)
+            st.subheader("التسجيلات الصوتية")
+            st.dataframe(voice_notes, use_container_width=True)
