@@ -179,7 +179,7 @@ def badges(juz, sessions, average, present, points):
     return result or ["🌱 لسه في أول الطريق، أول وسام قريب"]
 
 # ============================================================
-# 4) الربط مع Google Sheets مع حفظ نسخة مؤقتة للسرعة
+# 4) الربط مع Google Sheets: طلبات قليلة ونسخة مؤقتة للسرعة
 # ============================================================
 
 @st.cache_resource
@@ -190,10 +190,15 @@ def get_book():
     )
     return gspread.authorize(credentials).open_by_key(st.secrets["sheet_id"])
 
+@st.cache_resource
+def get_worksheets():
+    """نجيب صفحات الملف كلها مرة واحدة بس عشان منضربش حد الطلبات."""
+    return {ws.title: ws for ws in get_book().worksheets()}
+
 @st.cache_data(ttl=60, show_spinner=False)
 def load_df(name, headers):
     """قراءة الجدول مع حفظ نسخة مؤقتة لمدة دقيقة عشان السرعة."""
-    worksheet = get_book().worksheet(name)
+    worksheet = get_worksheets()[name]
     df = pd.DataFrame(worksheet.get_all_records())
     for header in headers:
         if header not in df.columns:
@@ -201,14 +206,15 @@ def load_df(name, headers):
     return df[list(headers)]
 
 def load_table(name, headers):
-    """يفتح الصفحة، ولو مش موجودة يعملها، ويرجع البيانات وصفحة الكتابة."""
-    book = get_book()
-    try:
-        worksheet = book.worksheet(name)
-    except gspread.WorksheetNotFound:
-        worksheet = book.add_worksheet(title=name, rows=1000, cols=len(headers))
+    """يفتح الصفحة من النسخة المحفوظة، ولو مش موجودة يعملها."""
+    sheets = get_worksheets()
+    if name not in sheets:
+        worksheet = get_book().add_worksheet(
+            title=name, rows=1000, cols=len(headers)
+        )
         worksheet.append_row(headers)
-    return load_df(name, tuple(headers)), worksheet
+        sheets[name] = worksheet
+    return load_df(name, tuple(headers)), sheets[name]
 
 if "sheet_id" not in st.secrets or "gcp_service_account" not in st.secrets:
     st.error("إعدادات الربط ناقصة في Secrets، راجع sheet_id و gcp_service_account")
