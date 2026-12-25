@@ -70,7 +70,7 @@ st.markdown(
 # ============================================================
 
 GROUPS = ["مجموعة السبت والثلاثاء", "مجموعة الأحد والخميس"]
-GROUP_DAYS = {GROUPS[0]: [5, 1], GROUPS[1]: [6, 3]}  # أرقام أيام الأسبوع في بايثون
+GROUP_DAYS = {GROUPS[0]: [5, 1], GROUPS[1]: [6, 3]}
 DAY_NAMES = {5: "السبت", 6: "الأحد", 0: "الاثنين", 1: "الثلاثاء",
              2: "الأربعاء", 3: "الخميس", 4: "الجمعة"}
 
@@ -129,18 +129,20 @@ WEEK_AYAH = [
 # ============================================================
 
 def hash_pw(password):
-    """تشفير كلمة السر عشان متتحفظش مكشوفة في الشيت."""
     return hashlib.sha256(("ahlquran_" + password).encode()).hexdigest()
 
 def next_id(df):
-    """أول رقم فاضي لصف جديد."""
     if df.empty:
         return 1
     numbers = pd.to_numeric(df["id"], errors="coerce").dropna()
     return 1 if len(numbers) == 0 else int(max(numbers)) + 1
 
+def refresh():
+    """مسح النسخة المؤقتة وإعادة التحميل عشان الجديد يظهر فورا."""
+    st.cache_data.clear()
+    st.rerun()
+
 def student_rank(juz, role):
-    """سلم الطالب المعلم: طالب، مجتهد، رفيق حفظ، خاتم، مساعد."""
     if role == "assistant":
         return "🌟 مساعد معلم", "انت بتساعد زمايلك في مجموعتك، ودي أول خطوة تبقى معلم حلقة"
     if juz >= 30:
@@ -177,7 +179,7 @@ def badges(juz, sessions, average, present, points):
     return result or ["🌱 لسه في أول الطريق، أول وسام قريب"]
 
 # ============================================================
-# 4) الربط مع Google Sheets وتحميل كل الجداول
+# 4) الربط مع Google Sheets مع حفظ نسخة مؤقتة للسرعة
 # ============================================================
 
 @st.cache_resource
@@ -188,21 +190,25 @@ def get_book():
     )
     return gspread.authorize(credentials).open_by_key(st.secrets["sheet_id"])
 
+@st.cache_data(ttl=60, show_spinner=False)
+def load_df(name, headers):
+    """قراءة الجدول مع حفظ نسخة مؤقتة لمدة دقيقة عشان السرعة."""
+    worksheet = get_book().worksheet(name)
+    df = pd.DataFrame(worksheet.get_all_records())
+    for header in headers:
+        if header not in df.columns:
+            df[header] = ""
+    return df[list(headers)]
+
 def load_table(name, headers):
-    """يفتح الصفحة، ولو مش موجودة يعملها، ويظبط عناوين الأعمدة."""
+    """يفتح الصفحة، ولو مش موجودة يعملها، ويرجع البيانات وصفحة الكتابة."""
     book = get_book()
     try:
         worksheet = book.worksheet(name)
     except gspread.WorksheetNotFound:
         worksheet = book.add_worksheet(title=name, rows=1000, cols=len(headers))
         worksheet.append_row(headers)
-    if worksheet.row_values(1)[:len(headers)] != headers:
-        worksheet.update("A1", [headers])
-    df = pd.DataFrame(worksheet.get_all_records())
-    for header in headers:
-        if header not in df.columns:
-            df[header] = ""
-    return df[headers], worksheet
+    return load_df(name, tuple(headers)), worksheet
 
 if "sheet_id" not in st.secrets or "gcp_service_account" not in st.secrets:
     st.error("إعدادات الربط ناقصة في Secrets، راجع sheet_id و gcp_service_account")
@@ -244,11 +250,21 @@ reflections, ref_ws = load_table(
 # 5) تنظيف البيانات وتحويل الأرقام
 # ============================================================
 
+students = students.copy()
 for column in ["id", "age", "memorized_juz"]:
     students[column] = pd.to_numeric(students[column], errors="coerce").fillna(0).astype(int)
 students["password"] = students["password"].astype(str)
-students["status"] = students["status"].replace("", "approved")   # القدامى مقبولين
+students["status"] = students["status"].replace("", "approved")
 students["role"] = students["role"].replace("", "student")
+
+recitations = recitations.copy()
+attendance = attendance.copy()
+evals = evals.copy()
+messages = messages.copy()
+homework = homework.copy()
+answers = answers.copy()
+reflections = reflections.copy()
+quiz = quiz.copy()
 
 for df in [recitations, attendance, evals, messages, homework, answers, reflections]:
     df["student_id"] = pd.to_numeric(df["student_id"], errors="coerce").fillna(0).astype(int)
@@ -336,7 +352,6 @@ def leaderboard():
 if mode == "👨‍🎓 أنا طالب":
     login_tab, register_tab = st.tabs(["🔐 دخول الطالب", "➕ تسجيل طالب جديد"])
 
-    # ---------- تسجيل جديد: طلب انضمام يستنى موافقة المدير ----------
     with register_tab:
         with st.form("register"):
             name = st.text_input("اسمك الثلاثي")
@@ -360,9 +375,9 @@ if mode == "👨‍🎓 أنا طالب":
                         [next_id(messages), str(today), "system", new_id, "",
                          f"🔔 طلب انضمام جديد: {name.strip()} ({group})"]
                     )
+                    st.cache_data.clear()
                     st.success("وصل طلبك للمعلم ✅ استنى موافقته وبعدين ادخل باسمك وكلمة سرك")
 
-    # ---------- الدخول: اختيار الاسم من قائمة بدل الكتابة ----------
     with login_tab:
         if "student_id" not in st.session_state:
             names = sorted(approved["name"].astype(str).tolist())
@@ -384,8 +399,6 @@ if mode == "👨‍🎓 أنا طالب":
                 else:
                     st.session_state["student_id"] = int(match.iloc[0]["id"])
                     st.rerun()
-
-        # ---------- الصفحة الشخصية بعد الدخول ----------
         else:
             student_id = st.session_state["student_id"]
             me = approved[approved["id"] == student_id]
@@ -457,7 +470,7 @@ if mode == "👨‍🎓 أنا طالب":
                         [next_id(reflections), str(today), student_id, week_ayah, body.strip()]
                     )
                     st.success("وصلت للمعلم ✅")
-                    st.rerun()
+                    refresh()
 
             st.subheader("🧠 أسئلة ومسابقات")
             done = set(my_ans["question_id"].tolist())
@@ -484,7 +497,7 @@ if mode == "👨‍🎓 أنا طالب":
                         st.success(f"إجابة صح ✅ كسبت {gained} نقطة")
                     else:
                         st.error(f"مش صح، الإجابة الصح: {question['answer']}")
-                    st.rerun()
+                    refresh()
 
             if not my_eval.empty:
                 st.subheader("📈 تقييمي")
@@ -514,13 +527,12 @@ if mode == "👨‍🎓 أنا طالب":
                         [next_id(messages), str(today), "student", student_id, "", body.strip()]
                     )
                     st.success("اتبعتت ✅")
-                    st.rerun()
+                    refresh()
 
             st.subheader("🎙️ آخر تسميعاتي")
             st.dataframe(my_rec.tail(10), use_container_width=True)
             leaderboard()
 
-            # ---------- لوحة المساعد: مجموعته بس، من غير إعدادات ----------
             if row["role"] == "assistant":
                 st.divider()
                 st.subheader("🌟 لوحة المساعد: مجموعتك بس")
@@ -547,7 +559,7 @@ if mode == "👨‍🎓 أنا طالب":
                              f"سمعه المساعد {row['name']}", str(today)]
                         )
                         st.success("اتحفظ ✅")
-                        st.rerun()
+                        refresh()
 
 # ============================================================
 # 9) صفحة المدير: كل الصلاحيات والإعدادات هنا بس
@@ -578,7 +590,6 @@ else:
             f"{r['name']} ({r['halaqa']})": int(r["id"]) for _, r in approved.iterrows()
         }
 
-        # ---------- قبول ورفض طلبات الانضمام ----------
         if menu == "🔔 طلبات الانضمام":
             st.title("🔔 طلبات الانضمام")
             if pending.empty:
@@ -593,12 +604,11 @@ else:
                 c1, c2 = st.columns(2)
                 if c1.button("✅ قبول", key=f"ok{row['id']}"):
                     students_ws.update_cell(i + 2, 7, "approved")
-                    st.rerun()
+                    refresh()
                 if c2.button("❌ رفض", key=f"no{row['id']}"):
                     students_ws.update_cell(i + 2, 7, "rejected")
-                    st.rerun()
+                    refresh()
 
-        # ---------- لوحة المتابعة ----------
         elif menu == "📊 لوحة المتابعة":
             st.title("📊 لوحة متابعة الحلقات")
             c1, c2, c3, c4 = st.columns(4)
@@ -616,7 +626,6 @@ else:
                     use_container_width=True,
                 )
 
-        # ---------- لينك الحلقة الأونلاين ----------
         elif menu == "🎥 الحلقة الأونلاين":
             st.title("🎥 الحلقة الأونلاين")
             st.write("حط لينك Google Meet هنا، هيظهر للطلاب المقبولين بس بعد دخولهم.")
@@ -624,11 +633,10 @@ else:
             if st.button("حفظ اللينك ونشره للطلاب", type="primary") and link.strip():
                 set_ws.append_row([next_id(settings), link.strip()])
                 st.success("اتنشر ✅")
-                st.rerun()
+                refresh()
             if meet_link.startswith("http"):
                 st.link_button("🎥 ادخل الحلقة دلوقتي", meet_link, type="primary")
 
-        # ---------- حضور النهارده ----------
         elif menu == "✅ حضور النهارده":
             st.title("✅ حضور النهارده")
             if not today_group:
@@ -644,9 +652,9 @@ else:
                         att_ws.append_row(
                             [next_id(attendance), str(today), int(row["id"]), status]
                         )
+                        st.cache_data.clear()
                         st.success("اتحفظ ✅")
 
-        # ---------- تسجيل تسميع ----------
         elif menu == "🎙️ تسجيل تسميع":
             st.title("🎙️ تسجيل تسميع")
             if not options:
@@ -667,9 +675,8 @@ else:
                          int(from_ayah), int(to_ayah), grade, notes, str(today)]
                     )
                     st.success("اتحفظ ✅")
-                    st.rerun()
+                    refresh()
 
-        # ---------- واجب حفظ ومراجعة ----------
         elif menu == "📚 واجب حفظ ومراجعة":
             st.title("📚 تنزيل واجب للطالب")
             if not options:
@@ -685,9 +692,8 @@ else:
                          memorization, review, notes]
                     )
                     st.success("نزل في صفحة الطالب ✅")
-                    st.rerun()
+                    refresh()
 
-        # ---------- تقييم طالب ----------
         elif menu == "📝 تقييم طالب":
             st.title("📝 تقييم الحفظ والمراجعة والسلوك")
             if not options:
@@ -704,9 +710,8 @@ else:
                          memorization, review, behavior, notes]
                     )
                     st.success("اتحفظ ✅")
-                    st.rerun()
+                    refresh()
 
-        # ---------- أسئلة ومسابقات ----------
         elif menu == "🧠 أسئلة ومسابقات":
             st.title("🧠 تنزيل سؤال مسابقة")
             with st.form("quiz_form"):
@@ -723,13 +728,12 @@ else:
                          option3, answer.strip(), int(points), group]
                     )
                     st.success("اتنشر ✅")
-                    st.rerun()
+                    refresh()
             st.subheader("الأسئلة المنشورة")
             st.dataframe(quiz, use_container_width=True)
             st.subheader("إجابات الطلاب")
             st.dataframe(answers, use_container_width=True)
 
-        # ---------- السبورة ----------
         elif menu == "📌 السبورة":
             st.title("📌 سبورة المعلم")
             with st.form("board_form"):
@@ -742,10 +746,9 @@ else:
                         [next_id(board), str(today), title.strip(), body, link.strip(), group]
                     )
                     st.success("اتنشر ✅")
-                    st.rerun()
+                    refresh()
             show_board()
 
-        # ---------- الرسايل ----------
         elif menu == "💬 الرسايل":
             st.title("💬 الرسايل")
             names = {int(r["id"]): r["name"] for _, r in students.iterrows()}
@@ -770,9 +773,8 @@ else:
                         [next_id(messages), str(today), "teacher", 0, target, body.strip()]
                     )
                 st.success("اتبعتت ✅")
-                st.rerun()
+                refresh()
 
-        # ---------- تدبر الطلاب ----------
         elif menu == "🌿 تدبر الطلاب":
             st.title("🌿 تدبر آية الأسبوع")
             st.info(f"{week_ayah} | {week_task}")
@@ -781,7 +783,6 @@ else:
                 name = names.get(int(item["student_id"]), "طالب")
                 st.write(f"**{name}** ({item['date']}): {item['body']}")
 
-        # ---------- إدارة الطلاب وترقية المساعدين ----------
         elif menu == "👨‍🎓 إدارة الطلاب":
             st.title("👨‍🎓 إدارة الطلاب")
             add_tab, update_tab, role_tab = st.tabs(
@@ -805,7 +806,7 @@ else:
                              hash_pw(student_password), "approved", "student"]
                         )
                         st.success("اتسجل ✅")
-                        st.rerun()
+                        refresh()
 
             with update_tab:
                 if not approved.empty:
@@ -820,7 +821,7 @@ else:
                     if st.button("تحديث"):
                         students_ws.update_cell(sheet_row, 5, new_juz)
                         st.success("اتحدث ✅")
-                        st.rerun()
+                        refresh()
 
             with role_tab:
                 st.write(
@@ -843,9 +844,8 @@ else:
                         new_role = "student" if current_role == "assistant" else "assistant"
                         students_ws.update_cell(sheet_row, 8, new_role)
                         st.success("اتحدث ✅")
-                        st.rerun()
+                        refresh()
 
-        # ---------- السجل الشامل: للمدير فقط ----------
         elif menu == "📜 السجل الشامل":
             st.title("📜 السجل الشامل")
             if not recitations.empty and not students.empty:
